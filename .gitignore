@@ -1,0 +1,22 @@
+# Rust
+/target/
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.cxx/
+*.apk
+*.aab
+
+# Local run output. Share these separately from the repo.
+scripts/report.json
+scripts/report-*.json
+TEST-REPORT.md
+
+# Editor / OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db

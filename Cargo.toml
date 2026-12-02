@@ -1,0 +1,25 @@
+[package]
+name = "cpui-android-test"
+description = "On-device function tests for CPUI, driven and inspected over ADB."
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+license = "Apache-2.0"
+
+[lib]
+name = "cpui_android_test"
+crate-type = ["cdylib"]
+
+[dependencies]
+cpui = { path = "../cpui/crates/cpui", features = ["png", "jpeg", "i18n", "word-break"] }
+jni = "0.22"
+png = "0.18"
+
+# Keep symbols and unwinding so a case panic is reported instead of aborting the process.
+[profile.release]
+opt-level = 2
+lto = false
+codegen-units = 16
+strip = false
+panic = "unwind"

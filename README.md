@@ -6,7 +6,7 @@ This repo does not vendor CPUI. Clone it as a sibling of the CPUI checkout:
 
 ```text
 OSS/
-  cpui/                  the framework, 0.1.2 or newer
+  cpui/                  the framework, dev with the Android frame clock (#132)
   cpui-android-test/     this repo
 ```
 
@@ -50,6 +50,6 @@ The receiver is exported so `adb shell am broadcast` can reach it. It only queue
 
 ## What the suite covers
 
-Offscreen cases build a small CPUI interface in memory and check widget values. Live cases drive the real window: safe area, touch, night mode, the input method, the keyboard, rotation, backgrounding, and a full-window `request_repaint` probe.
+Offscreen cases build a small CPUI interface in memory and check widget values. Live cases drive the real window: safe area, touch, night mode, the input method, the keyboard, rotation, backgrounding, and a full-window `request_repaint` probe. That probe checks the redraws follow `Display.getRefreshRate`. The published 0.1.3 release still paces Android on a 60 Hz timer, so the checkout has to include the frame clock.
 
 `platform.file_dialog` is skipped. The [distribution guide](https://cpui.io/guides/distribution/) already says `ui.show_file_dialog` has no Android result yet.

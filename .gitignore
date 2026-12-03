@@ -10,10 +10,12 @@ android/.cxx/
 *.apk
 *.aab
 
-# Local run output. Share these separately from the repo.
+# Local run output and notes. Share these separately from the repo.
 scripts/report.json
 scripts/report-*.json
 TEST-REPORT.md
+fix-proposal.md
+upstream-fix.md
 
 # Editor / OS
 .idea/

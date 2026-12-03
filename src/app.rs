@@ -917,20 +917,24 @@ impl Shell {
         rate: f32,
     ) -> Option<Live> {
         let now = Instant::now();
+        // A second ui() pass inside one frame is a near-zero gap. Leave the previous
+        // timestamp so the next sample is the time until the following frame.
+        let mut marked = last;
         if let Some(prev) = last {
             let gap = now.saturating_duration_since(prev).as_secs_f64() * 1000.0;
-            // A second ui() pass inside one frame is a near-zero gap. Keep the clock so the
-            // next sample is the time until the following frame.
             if gap >= 1.0 {
                 if warm < 5 {
                     warm += 1;
                 } else if samples.len() < 24 {
                     samples.push(gap);
                 }
+                marked = Some(now);
             }
+        } else {
+            marked = Some(now);
         }
         if samples.len() < 24 {
-            return Some(Live::Frame { warm, samples, last: Some(now), rate });
+            return Some(Live::Frame { warm, samples, last: marked, rate });
         }
         let (width, height) = ui.window_size();
         let scale = ui.scale_factor();
@@ -941,23 +945,18 @@ impl Shell {
         let mut walls = samples.clone();
         walls.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let index = (walls.len() * 95 / 100).min(walls.len() - 1);
-        let wall = walls[index];
+        let wall_p95 = walls[index];
         let wall_min = walls[0];
-        // CPUI has no Android display link. winit 0.30.13 reports no refresh rate, so
-        // frame_interval falls back to 60 Hz (16.666 ms). The JNI rate is the panel.
-        let scheduled = scheduled_frame_ms();
-        let mut cpus: Vec<f64> = samples.iter().map(|gap| (gap - scheduled).max(0.0)).collect();
-        cpus.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let cpu = cpus[index];
+        // The choreographer asks for one redraw per display refresh while request_repaint
+        // is set. `rate` is Display.getRefreshRate, in Hz; a missing read is 60.
+        let period = refresh_period_ms(rate);
         let detail = format!(
-            "physical={physical} panel={rate:.0} scheduled_ms={scheduled:.3} wall_min={wall_min:.2} wall_p95={wall:.2} cpu_p95={cpu:.2}"
+            "physical={physical} panel={rate:.0} period_ms={period:.3} wall_min={wall_min:.2} wall_p95={wall_p95:.2}"
         );
-        if cpu > 16.0 {
-            self.fail_live(format!("{detail} over 16 ms"))
-        } else if cpu > 8.0 {
-            self.pass_live(format!("{detail} warn"))
-        } else {
-            self.pass_live(detail)
+        match frame_pace(period, wall_min, wall_p95) {
+            Pace::OnTime => self.pass_live(detail),
+            Pace::Late => self.pass_live(format!("{detail} warn")),
+            Pace::Slow => self.fail_live(format!("{detail} slower than the display refresh")),
         }
     }
 
@@ -1399,10 +1398,41 @@ impl Shell {
     }
 }
 
-/// `winit` 0.30.13 returns no Android refresh rate. CPUI's `frame_interval` then uses 60 Hz:
-/// `Duration::from_micros(1_000_000_000 / 60_000)` is 16.666 ms. The panel rate can be higher.
-fn scheduled_frame_ms() -> f64 {
-    16.666
+/// One display refresh, in milliseconds. `hz` is the panel rate.
+fn refresh_period_ms(hz: f32) -> f64 {
+    1000.0 / f64::from(hz.max(1.0))
+}
+
+/// How a `request_repaint` loop sits on the display refresh.
+enum Pace {
+    /// The fastest frames and the p95 both landed on one refresh.
+    OnTime,
+    /// The fastest frames hit one refresh. The p95 missed one and caught the next.
+    Late,
+    /// The loop never held the refresh. The old 60 Hz timer did this on a faster panel:
+    /// it waited 16.666 ms after the frame, so a 120 Hz run sat near 26 ms.
+    Slow,
+}
+
+/// Slack around one refresh. A 60 Hz emulator stayed within a few hundredths of a
+/// millisecond. Two milliseconds covers looper delay, and at 60 Hz the allowance grows
+/// to 15 percent of the period. That is still short of the old timer, which added a
+/// full 16.666 ms after the frame.
+fn refresh_slack(period_ms: f64) -> f64 {
+    (period_ms * 0.15).max(2.0)
+}
+
+fn frame_pace(period_ms: f64, wall_min: f64, wall_p95: f64) -> Pace {
+    let slack = refresh_slack(period_ms);
+    let one = period_ms + slack;
+    let two = period_ms * 2.0 + slack;
+    if wall_min > one || wall_p95 > two {
+        Pace::Slow
+    } else if wall_p95 > one {
+        Pace::Late
+    } else {
+        Pace::OnTime
+    }
 }
 
 fn poke_later(ms: u64) {

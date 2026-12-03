@@ -1,7 +1,8 @@
 # Installs (optional), starts the test app, runs every case, and pulls report.json.
 # Exit code 1 when a case fails, the host checks fail, or the run times out.
 param(
-    [switch]$Install
+    [switch]$Install,
+    [string]$Suite = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -92,6 +93,28 @@ function Invoke-Wait([string]$Payload) {
         } else {
             Send-Cmd "result" "pass:frames=$drawn"
         }
+    } elseif ($Payload -eq "audit-occluded") {
+        & $adb shell cmd statusbar expand-notifications | Out-Null
+        Start-Sleep -Milliseconds 500
+        $since = (& $adb shell "date '+%m-%d %H:%M:%S.000'").Trim()
+        Start-Sleep -Seconds 2
+        $trace = & $adb logcat -d -t $since --pid=$script:PidOfApp
+        $drawn = @($trace | Select-String -SimpleMatch "frame drawn=true").Count
+        & $adb shell cmd statusbar collapse | Out-Null
+        Send-Cmd "result" "drawn=$drawn"
+    } elseif ($Payload -eq "audit-suspend") {
+        $totalDrawn = 0
+        for ($i = 0; $i -lt 3; $i++) {
+            & $adb shell input keyevent KEYCODE_HOME | Out-Null
+            Start-Sleep -Milliseconds 400
+            $since = (& $adb shell "date '+%m-%d %H:%M:%S.000'").Trim()
+            Start-Sleep -Milliseconds 1500
+            $trace = & $adb logcat -d -t $since --pid=$script:PidOfApp
+            $totalDrawn += @($trace | Select-String -SimpleMatch "frame drawn=true").Count
+            & $adb shell am start -n $component | Out-Null
+            Start-Sleep -Milliseconds 800
+        }
+        Send-Cmd "result" "drawn=$totalDrawn"
     } elseif ($Payload -match "^touch-tap (\d+) (\d+)$") {
         & $adb shell input tap $Matches[1] $Matches[2] | Out-Null
     } elseif ($Payload -match "^touch-slider (\d+) (\d+) (\d+) (\d+)$") {
@@ -167,7 +190,7 @@ $pass = $null
 $fail = $null
 $skip = $null
 $runDeadline = (Get-Date).AddMinutes(15)
-Send-Cmd "run" ""
+Send-Cmd "run" $Suite
 
 try {
     while ((Get-Date) -lt $runDeadline -and $null -eq $pass) {

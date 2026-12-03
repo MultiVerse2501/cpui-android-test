@@ -42,6 +42,36 @@ enum Live {
         error: String,
     },
     Frame { warm: u8, samples: Vec<f64>, last: Option<Instant>, rate: f32 },
+    ColdFrame {
+        phase: u8,
+        started: Instant,
+        warm: u8,
+        samples: Vec<f64>,
+        last: Option<Instant>,
+        rate: f32,
+        set_rate: bool,
+        rate_rc: String,
+    },
+    Overrun {
+        warm: u8,
+        idx: u32,
+        after_heavy: Vec<f64>,
+        after_light: Vec<f64>,
+        last: Option<Instant>,
+        rate: f32,
+    },
+    AnimOccluded { phase: u8, ticks: u32, started: Instant },
+    AnimSuspend {
+        phase: u8,
+        ticks: u32,
+        started: Instant,
+        creates: i32,
+        bg_drawn: u32,
+        warm: u8,
+        samples: Vec<f64>,
+        last: Option<Instant>,
+        rate: f32,
+    },
     Surface { phase: u8, started: Instant, creates: i32, mark: u32 },
     Ime { phase: u8, started: Instant },
     Keyboard { phase: u8, started: Instant, bottom0: i32, prev: i32, stable: u8 },
@@ -155,8 +185,20 @@ impl App for Shell {
             poke_later(1000);
         }
         self.draw(ui);
-        let frame_probe = matches!(self.live, Some(Live::Frame { .. }));
-        let idle_quiet = matches!(self.live, Some(Live::Idle { phase: 1, .. }));
+        let frame_probe = matches!(
+            self.live,
+            Some(
+                Live::Frame { .. }
+                    | Live::ColdFrame { phase: 1, .. }
+                    | Live::Overrun { .. }
+                    | Live::AnimOccluded { .. }
+                    | Live::AnimSuspend { .. }
+            )
+        );
+        let idle_quiet = matches!(
+            self.live,
+            Some(Live::Idle { phase: 1, .. } | Live::ColdFrame { phase: 0, .. })
+        );
         if frame_probe || (self.runner.is_some() && self.live.is_none()) {
             ui.request_repaint();
         } else if self.live.is_some() && !idle_quiet {
@@ -453,6 +495,50 @@ impl Shell {
                 self.scroll_end = false;
                 Live::Idle { phase: 0, started: now }
             }
+            "audit.cold_frame" | "audit.cold_frame_rate" => {
+                let set_rate = name == "audit.cold_frame_rate";
+                self.page = Page::Home;
+                self.stress_open = false;
+                self.scroll_end = false;
+                poke_once(3000);
+                Live::ColdFrame {
+                    phase: 0,
+                    started: now,
+                    warm: 0,
+                    samples: Vec::new(),
+                    last: None,
+                    rate: bridge::refresh_rate(),
+                    set_rate,
+                    rate_rc: String::new(),
+                }
+            }
+            "audit.frame_overrun" => Live::Overrun {
+                warm: 0,
+                idx: 0,
+                after_heavy: Vec::new(),
+                after_light: Vec::new(),
+                last: None,
+                rate: bridge::refresh_rate(),
+            },
+            "audit.anim_occluded" => {
+                self.page = Page::Running;
+                Live::AnimOccluded { phase: 0, ticks: 0, started: now }
+            }
+            "audit.anim_suspend" => {
+                let counts = bridge::counts();
+                self.page = Page::Running;
+                Live::AnimSuspend {
+                    phase: 0,
+                    ticks: 0,
+                    started: now,
+                    creates: counts.creates,
+                    bg_drawn: 0,
+                    warm: 0,
+                    samples: Vec::new(),
+                    last: None,
+                    rate: bridge::refresh_rate(),
+                }
+            }
             other => {
                 self.finish_live(Outcome::fail(format!("no live handler for {other}")));
                 return;
@@ -492,6 +578,18 @@ impl Shell {
                 self.poll_ui_mode(ui, phase, started, creates, mark, night, height, scaled, hold, error)
             }
             Live::Frame { warm, samples, last, rate } => self.poll_frame(ui, warm, samples, last, rate),
+            Live::ColdFrame { phase, started, warm, samples, last, rate, set_rate, rate_rc } => {
+                self.poll_cold_frame(phase, started, warm, samples, last, rate, set_rate, rate_rc)
+            }
+            Live::Overrun { warm, idx, after_heavy, after_light, last, rate } => {
+                self.poll_overrun(warm, idx, after_heavy, after_light, last, rate)
+            }
+            Live::AnimOccluded { phase, ticks, started } => {
+                self.poll_anim_occluded(phase, ticks, started)
+            }
+            Live::AnimSuspend { phase, ticks, started, creates, bg_drawn, warm, samples, last, rate } => {
+                self.poll_anim_suspend(phase, ticks, started, creates, bg_drawn, warm, samples, last, rate)
+            }
             Live::Surface { phase, started, creates, mark } => self.poll_surface(phase, started, creates, mark),
             Live::Ime { phase, started } => self.poll_ime(ui, phase, started),
             Live::Keyboard { phase, started, bottom0, prev, stable } => {
@@ -960,6 +1058,320 @@ impl Shell {
         }
     }
 
+    fn poll_cold_frame(
+        &mut self,
+        phase: u8,
+        started: Instant,
+        mut warm: u8,
+        mut samples: Vec<f64>,
+        last: Option<Instant>,
+        rate: f32,
+        set_rate: bool,
+        rate_rc: String,
+    ) -> Option<Live> {
+        if phase == 0 {
+            if started.elapsed() < Duration::from_secs(3) {
+                return Some(Live::ColdFrame {
+                    phase: 0,
+                    started,
+                    warm,
+                    samples,
+                    last,
+                    rate,
+                    set_rate,
+                    rate_rc,
+                });
+            }
+            let rate_rc = if set_rate {
+                match bridge::set_frame_rate(rate, 0, Some(1)) {
+                    Ok(rc) => format!("ok({rc})"),
+                    Err(err) => format!("err({err})"),
+                }
+            } else {
+                String::new()
+            };
+            return Some(Live::ColdFrame {
+                phase: 1,
+                started: Instant::now(),
+                warm: 0,
+                samples: Vec::new(),
+                last: None,
+                rate,
+                set_rate,
+                rate_rc,
+            });
+        }
+        let (marked, gap) = next_frame_gap(last);
+        if let Some(gap) = gap {
+            if warm < 10 {
+                warm += 1;
+            } else if samples.len() < 360 {
+                samples.push(gap);
+            }
+        }
+        if samples.len() < 360 {
+            if started.elapsed() > Duration::from_secs(20) {
+                if set_rate {
+                    let _ = bridge::set_frame_rate(0.0, 0, Some(0));
+                }
+                return self.fail_live(format!("cold_frame timed out at {}/360", samples.len()));
+            }
+            return Some(Live::ColdFrame {
+                phase: 1,
+                started,
+                warm,
+                samples,
+                last: marked,
+                rate,
+                set_rate,
+                rate_rc,
+            });
+        }
+        if set_rate {
+            let _ = bridge::set_frame_rate(0.0, 0, Some(0));
+        }
+        let mut sorted = samples.clone();
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let min = sorted[0];
+        let p50 = percentile(&sorted, 50, 100);
+        let p95 = percentile(&sorted, 95, 100);
+        let max = *sorted.last().unwrap_or(&p95);
+        let fast = samples.iter().filter(|&&g| g < 11.0).count();
+        let sixty = samples.iter().filter(|&&g| (14.0..=19.0).contains(&g)).count();
+        let slow = samples.iter().filter(|&&g| g > 22.0).count();
+        let period = refresh_period_ms(rate);
+        let extra = if set_rate { format!(" set_rate={rate_rc}") } else { String::new() };
+        let detail = format!(
+            "panel={rate:.0} period_ms={period:.3}{extra} min={min:.2} p50={p50:.2} p95={p95:.2} max={max:.2} fast={fast}/360 sixty={sixty}/360 slow={slow}/360"
+        );
+        if p50 > period + refresh_slack(period) || matches!(frame_pace(period, min, p95), Pace::Slow) {
+            self.fail_live(detail)
+        } else {
+            self.pass_live(detail)
+        }
+    }
+
+    fn poll_overrun(
+        &mut self,
+        mut warm: u8,
+        mut idx: u32,
+        mut after_heavy: Vec<f64>,
+        mut after_light: Vec<f64>,
+        last: Option<Instant>,
+        rate: f32,
+    ) -> Option<Live> {
+        let was_none = last.is_none();
+        let (marked, gap) = next_frame_gap(last);
+        if was_none {
+            idx += 1;
+        } else if let Some(gap) = gap {
+            if warm < 10 {
+                warm += 1;
+            } else if idx % 2 == 0 {
+                if after_heavy.len() < 30 {
+                    after_heavy.push(gap);
+                }
+            } else if after_light.len() < 30 {
+                after_light.push(gap);
+            }
+            idx += 1;
+        }
+        if after_heavy.len() < 30 || after_light.len() < 30 {
+            return Some(Live::Overrun {
+                warm,
+                idx,
+                after_heavy,
+                after_light,
+                last: marked,
+                rate,
+            });
+        }
+        let mut l2h = after_light.clone();
+        l2h.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let mut h2l = after_heavy.clone();
+        h2l.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let period = refresh_period_ms(rate);
+        let short = after_light.iter().filter(|&&g| g < period * 0.75).count();
+        let l2h_min = l2h[0];
+        let l2h_p50 = percentile(&l2h, 50, 100);
+        let h2l_p50 = percentile(&h2l, 50, 100);
+        let detail = format!(
+            "panel={rate:.0} period_ms={period:.3} short={short}/{} l2h_min={l2h_min:.2} l2h_p50={l2h_p50:.2} h2l_p50={h2l_p50:.2}",
+            after_light.len()
+        );
+        if short >= 5 {
+            self.fail_live(format!("{detail} short-remainder ticks after overrun"))
+        } else {
+            self.pass_live(detail)
+        }
+    }
+
+    fn poll_anim_occluded(&mut self, phase: u8, mut ticks: u32, started: Instant) -> Option<Live> {
+        match phase {
+            0 => {
+                ticks += 1;
+                if ticks >= 10 {
+                    self.results.clear();
+                    self.wait_for("audit-occluded");
+                    Some(Live::AnimOccluded { phase: 1, ticks, started: Instant::now() })
+                } else {
+                    Some(Live::AnimOccluded { phase: 0, ticks, started })
+                }
+            }
+            _ => match self.peek_result() {
+                Some(res) if res.starts_with("drawn=") => {
+                    let res = self.take_result().unwrap_or_default();
+                    let n: u32 = res.strip_prefix("drawn=").and_then(|s| s.parse().ok()).unwrap_or(0);
+                    let detail = format!("occluded drew {n} frames in 2s");
+                    if n > 2 {
+                        self.fail_live(detail)
+                    } else {
+                        self.pass_live(detail)
+                    }
+                }
+                Some(other) => {
+                    let other = other.to_string();
+                    self.take_result();
+                    self.fail_live(format!("unexpected occluded result {other}"))
+                }
+                None if started.elapsed() > Duration::from_secs(15) => {
+                    self.fail_live("audit-occluded host timed out")
+                }
+                None => Some(Live::AnimOccluded { phase: 1, ticks, started }),
+            },
+        }
+    }
+
+    fn poll_anim_suspend(
+        &mut self,
+        phase: u8,
+        mut ticks: u32,
+        started: Instant,
+        creates: i32,
+        bg_drawn: u32,
+        mut warm: u8,
+        mut samples: Vec<f64>,
+        last: Option<Instant>,
+        rate: f32,
+    ) -> Option<Live> {
+        match phase {
+            0 => {
+                ticks += 1;
+                if ticks >= 10 {
+                    self.results.clear();
+                    self.wait_for("audit-suspend");
+                    Some(Live::AnimSuspend {
+                        phase: 1,
+                        ticks,
+                        started: Instant::now(),
+                        creates,
+                        bg_drawn,
+                        warm,
+                        samples,
+                        last,
+                        rate,
+                    })
+                } else {
+                    Some(Live::AnimSuspend {
+                        phase: 0,
+                        ticks,
+                        started,
+                        creates,
+                        bg_drawn,
+                        warm,
+                        samples,
+                        last,
+                        rate,
+                    })
+                }
+            }
+            1 => match self.peek_result() {
+                Some(res) if res.starts_with("drawn=") => {
+                    let res = self.take_result().unwrap_or_default();
+                    let n: u32 = res.strip_prefix("drawn=").and_then(|s| s.parse().ok()).unwrap_or(0);
+                    Some(Live::AnimSuspend {
+                        phase: 2,
+                        ticks,
+                        started: Instant::now(),
+                        creates,
+                        bg_drawn: n,
+                        warm: 0,
+                        samples: Vec::new(),
+                        last: None,
+                        rate,
+                    })
+                }
+                Some(other) => {
+                    let other = other.to_string();
+                    self.take_result();
+                    self.fail_live(format!("unexpected suspend result {other}"))
+                }
+                None if started.elapsed() > Duration::from_secs(25) => {
+                    self.fail_live("audit-suspend host timed out")
+                }
+                None => Some(Live::AnimSuspend {
+                    phase: 1,
+                    ticks,
+                    started,
+                    creates,
+                    bg_drawn,
+                    warm,
+                    samples,
+                    last,
+                    rate,
+                }),
+            },
+            _ => {
+                let counts = bridge::counts();
+                if counts.creates != creates {
+                    return self.fail_live(format!(
+                        "activity recreated {creates}->{} bg_drawn={bg_drawn}",
+                        counts.creates
+                    ));
+                }
+                let (marked, gap) = next_frame_gap(last);
+                if let Some(gap) = gap {
+                    if warm < 5 {
+                        warm += 1;
+                    } else if samples.len() < 24 {
+                        samples.push(gap);
+                    }
+                }
+                if samples.len() < 24 {
+                    if started.elapsed() > Duration::from_secs(10) {
+                        return self.fail_live(format!(
+                            "resume stalled at {}/24 bg_drawn={bg_drawn}",
+                            samples.len()
+                        ));
+                    }
+                    return Some(Live::AnimSuspend {
+                        phase: 2,
+                        ticks,
+                        started,
+                        creates,
+                        bg_drawn,
+                        warm,
+                        samples,
+                        last: marked,
+                        rate,
+                    });
+                }
+                let mut sorted = samples.clone();
+                sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let resume_min = sorted[0];
+                let resume_p50 = percentile(&sorted, 50, 100);
+                let detail = format!(
+                    "bg_drawn={bg_drawn} creates={creates} resume_min={resume_min:.2} resume_p50={resume_p50:.2}"
+                );
+                if bg_drawn > 0 {
+                    self.fail_live(detail)
+                } else {
+                    self.pass_live(detail)
+                }
+            }
+        }
+    }
+
     fn poll_surface(&mut self, phase: u8, started: Instant, creates: i32, mark: u32) -> Option<Live> {
         match phase {
             0 => {
@@ -1304,7 +1716,16 @@ impl Shell {
     }
 
     fn draw(&mut self, ui: &mut Ui<'_>) {
-        if matches!(self.live, Some(Live::Frame { .. })) {
+        if matches!(
+            self.live,
+            Some(
+                Live::Frame { .. }
+                    | Live::ColdFrame { phase: 1, .. }
+                    | Live::Overrun { .. }
+                    | Live::AnimOccluded { .. }
+                    | Live::AnimSuspend { .. }
+            )
+        ) {
             self.frame_tick = self.frame_tick.wrapping_add(1);
             let tick = self.frame_tick;
             let response = ui.canvas(Sizing::FILL, Sizing::FILL).paint(|p| {
@@ -1313,6 +1734,12 @@ impl Shell {
                 p.rect(Rect::new(0.0, 0.0, w, h), color);
             });
             self.canvas_h = response.rect().h;
+            if let Some(Live::Overrun { idx, rate, .. }) = &self.live
+                && *idx % 2 == 0
+            {
+                let sleep_ms = (refresh_period_ms(*rate) + 2.5).round() as u64;
+                std::thread::sleep(Duration::from_millis(sleep_ms));
+            }
             return;
         }
         let insets = bridge::insets()
@@ -1396,6 +1823,26 @@ impl Shell {
             });
         }
     }
+}
+
+/// Measures the gap since `last` when at least 1.0 ms has elapsed, ignoring duplicate
+/// `ui()` passes inside the same frame.
+fn next_frame_gap(last: Option<Instant>) -> (Option<Instant>, Option<f64>) {
+    let now = Instant::now();
+    let Some(prev) = last else {
+        return (Some(now), None);
+    };
+    let gap = now.saturating_duration_since(prev).as_secs_f64() * 1000.0;
+    if gap < 1.0 {
+        (Some(prev), None)
+    } else {
+        (Some(now), Some(gap))
+    }
+}
+
+fn percentile(sorted: &[f64], num: usize, den: usize) -> f64 {
+    let index = (sorted.len() * num / den).min(sorted.len() - 1);
+    sorted[index]
 }
 
 /// One display refresh, in milliseconds. `hz` is the panel rate.

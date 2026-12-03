@@ -275,3 +275,62 @@ pub fn ime(op: &str) -> String {
     })
     .unwrap_or_else(|| "jni failed".into())
 }
+
+#[cfg(target_os = "android")]
+#[link(name = "dl")]
+unsafe extern "C" {
+    fn dlopen(filename: *const std::ffi::c_char, flags: i32) -> *mut std::ffi::c_void;
+    fn dlsym(handle: *mut std::ffi::c_void, symbol: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+    fn dlclose(handle: *mut std::ffi::c_void) -> i32;
+}
+
+/// Calls `ANativeWindow_setFrameRateWithChangeStrategy` (or `ANativeWindow_setFrameRate` when
+/// `strategy` is `None` or unavailable) on the live `ANativeWindow`.
+#[cfg(target_os = "android")]
+pub fn set_frame_rate(hz: f32, compatibility: i8, strategy: Option<i8>) -> Result<i32, String> {
+    use std::ffi::c_void;
+
+    const RTLD_NOW: i32 = 2;
+    let app = APP.get().ok_or("no AndroidApp")?;
+    let win = app.native_window().ok_or("no ANativeWindow")?;
+    // SAFETY: `libandroid.so` is a system library; handle is closed before returning.
+    let handle = unsafe { dlopen(c"libandroid.so".as_ptr(), RTLD_NOW) };
+    if handle.is_null() {
+        return Err("dlopen libandroid.so failed".into());
+    }
+    let result = if let Some(strat) = strategy {
+        // SAFETY: `handle` is valid; symbol name is NUL-terminated.
+        let sym = unsafe { dlsym(handle, c"ANativeWindow_setFrameRateWithChangeStrategy".as_ptr()) };
+        if !sym.is_null() {
+            // SAFETY: NDK signature `(ANativeWindow*, float, int8_t, int8_t) -> int32_t`.
+            let func: unsafe extern "C" fn(*mut c_void, f32, i8, i8) -> i32 =
+                unsafe { std::mem::transmute(sym) };
+            Ok(unsafe { func(win.ptr().as_ptr().cast(), hz, compatibility, strat) })
+        } else {
+            call_set_frame_rate(handle, win.ptr().as_ptr().cast(), hz, compatibility)
+        }
+    } else {
+        call_set_frame_rate(handle, win.ptr().as_ptr().cast(), hz, compatibility)
+    };
+    // SAFETY: `handle` came from a non-null `dlopen`.
+    unsafe { dlclose(handle) };
+    result
+}
+
+#[cfg(target_os = "android")]
+fn call_set_frame_rate(
+    handle: *mut std::ffi::c_void,
+    win: *mut std::ffi::c_void,
+    hz: f32,
+    compatibility: i8,
+) -> Result<i32, String> {
+    // SAFETY: `handle` is valid; symbol name is NUL-terminated.
+    let sym = unsafe { dlsym(handle, c"ANativeWindow_setFrameRate".as_ptr()) };
+    if sym.is_null() {
+        return Err("ANativeWindow_setFrameRate unavailable".into());
+    }
+    // SAFETY: NDK signature `(ANativeWindow*, float, int8_t) -> int32_t`.
+    let func: unsafe extern "C" fn(*mut std::ffi::c_void, f32, i8) -> i32 =
+        unsafe { std::mem::transmute(sym) };
+    Ok(unsafe { func(win, hz, compatibility) })
+}

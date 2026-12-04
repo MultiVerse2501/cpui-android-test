@@ -13,6 +13,7 @@ android/.cxx/
 # Local run output and notes. Share these separately from the repo.
 scripts/report.json
 scripts/report-*.json
+records/
 TEST-REPORT.md
 fix-proposal.md
 upstream-fix.md

@@ -161,6 +161,99 @@ function Invoke-Wait([string]$Payload) {
     }
 }
 
+function ConvertTo-PathSegment([string]$Text) {
+    $clean = ($Text -replace '[\\/:*?"<>|]+', '_').Trim(' ', '.')
+    if ([string]::IsNullOrWhiteSpace($clean)) { return "unknown" }
+    return $clean
+}
+
+function Get-AdbProp([string]$Name) {
+    return (& $adb shell getprop $Name).Trim()
+}
+
+# Copies report.json into records/<model>/<cpui-version>/<branch>/<time>/.
+# The directory is gitignored. A failed copy does not change the suite result.
+function Save-RunRecord([string]$ReportPath, [int]$Pass, [int]$Fail, [int]$Skip) {
+    $cpui = Resolve-Path (Join-Path $PSScriptRoot "..\..\cpui")
+    $crateCargo = Get-Content (Join-Path $cpui "crates\cpui\Cargo.toml") -Raw
+    $rootCargo = Get-Content (Join-Path $cpui "Cargo.toml") -Raw
+    $version = if ($crateCargo -match '(?m)^version\s*=\s*"([^"]+)"') {
+        $Matches[1]
+    } elseif ($rootCargo -match '(?ms)\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
+        $Matches[1]
+    } else {
+        "unknown"
+    }
+    $branch = (& git -C $cpui rev-parse --abbrev-ref HEAD).Trim()
+    $commit = (& git -C $cpui rev-parse HEAD).Trim()
+    $dirty = [bool]((& git -C $cpui status --porcelain) -join "")
+    $base = $null
+    foreach ($candidate in @("upstream/dev", "origin/dev")) {
+        & git -C $cpui rev-parse --verify --quiet $candidate 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { $base = $candidate; break }
+    }
+    $fixes = @()
+    if ($base) {
+        $fixes = @(& git -C $cpui log --format="%h %s" "$base..HEAD")
+    }
+    $model = Get-AdbProp "ro.product.model"
+    $finished = Get-Date
+    $stamp = $finished.ToString("yyyyMMdd-HHmmss")
+    $dest = Join-Path $PSScriptRoot "..\records" |
+        Join-Path -ChildPath (ConvertTo-PathSegment $model) |
+        Join-Path -ChildPath (ConvertTo-PathSegment $version) |
+        Join-Path -ChildPath (ConvertTo-PathSegment $branch) |
+        Join-Path -ChildPath $stamp
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    Copy-Item $ReportPath (Join-Path $dest "report.json")
+    $meta = [ordered]@{
+        finished_at = $finished.ToString("yyyy-MM-ddTHH:mm:ssK")
+        started_at  = $script:RunStarted.ToString("yyyy-MM-ddTHH:mm:ssK")
+        suite       = if ([string]::IsNullOrEmpty($Suite)) { "all" } else { $Suite }
+        summary     = [ordered]@{ pass = $Pass; fail = $Fail; skip = $Skip }
+        device      = [ordered]@{
+            serial       = (& $adb get-serialno).Trim()
+            manufacturer = Get-AdbProp "ro.product.manufacturer"
+            model        = $model
+            device       = Get-AdbProp "ro.product.device"
+            android      = Get-AdbProp "ro.build.version.release"
+            sdk          = Get-AdbProp "ro.build.version.sdk"
+            build        = Get-AdbProp "ro.build.display.id"
+            size         = $(
+                $wm = ((& $adb shell wm size) -join " ")
+                if ($wm -match '(\d+x\d+)\s*$') { $Matches[1] } else { $wm.Trim() }
+            )
+        }
+        cpui        = [ordered]@{
+            version = $version
+            branch  = $branch
+            commit  = $commit
+            dirty   = $dirty
+            base    = $base
+            fixes   = @($fixes)
+        }
+    }
+    $metaPath = Join-Path $dest "meta.json"
+    $json = ($meta | ConvertTo-Json -Depth 6) + "`n"
+    [System.IO.File]::WriteAllText($metaPath, $json, [System.Text.UTF8Encoding]::new($false))
+    $index = [ordered]@{
+        finished_at = $meta.finished_at
+        model       = $model
+        android     = $meta.device.android
+        version     = $version
+        branch      = $branch
+        commit      = $commit.Substring(0, [Math]::Min(12, $commit.Length))
+        fixes       = @($fixes)
+        pass        = $Pass
+        fail        = $Fail
+        skip        = $Skip
+        path        = (Resolve-Path $dest).Path
+    }
+    $indexPath = Join-Path $PSScriptRoot "..\records\index.jsonl"
+    Add-Content -Path $indexPath -Value ($index | ConvertTo-Json -Compress -Depth 5) -Encoding utf8
+    Write-Output "record $((Resolve-Path $dest).Path)"
+}
+
 if ($Install) {
     Push-Location (Join-Path $PSScriptRoot "..\android")
     & .\gradlew.bat installDebug
@@ -204,6 +297,7 @@ $pass = $null
 $fail = $null
 $skip = $null
 $runDeadline = (Get-Date).AddMinutes(15)
+$script:RunStarted = Get-Date
 Send-Cmd "run" $Suite
 
 try {
@@ -248,5 +342,10 @@ $pull = Start-Process -FilePath $adb -ArgumentList @("exec-out", "run-as", $pkg,
 if ($pull.ExitCode -ne 0) { throw "pull report.json failed: $($pull.ExitCode)" }
 Write-Output "SUMMARY pass=$pass fail=$fail skip=$skip"
 Write-Output "report $report"
+try {
+    Save-RunRecord -ReportPath $report -Pass $pass -Fail $fail -Skip $skip
+} catch {
+    Write-Output "RECORD FAILED $($_.Exception.Message)"
+}
 if ($fail -gt 0) { exit 1 }
 exit 0

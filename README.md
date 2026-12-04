@@ -2,39 +2,31 @@
 
 On-device function tests for [CPUI](https://github.com/DEEIX-AI/cpui). The app is `dev.cpui.androidtest`. Cases run inside the process and report on logcat tag `CPUI_TEST`. A debug broadcast receiver accepts commands from `adb`.
 
-This repo does not vendor CPUI. Clone it as a sibling of the CPUI checkout:
-
-```text
-OSS/
-  cpui/                  the framework, dev with the Android frame clock (#132)
-  cpui-android-test/     this repo
-```
-
-`Cargo.toml` depends on `../cpui/crates/cpui`.
+This repo does not vendor CPUI. Clone CPUI as a sibling of this repo. `Cargo.toml` depends on `../cpui/crates/cpui`. The Android frame clock (#132) has to be in that checkout. The published 0.1.3 crate still paces Android on a 60 Hz timer.
 
 ## Requirements
 
-- Rust 1.89 or newer, with `aarch64-linux-android`
+- Rust 1.89 or newer, with the `aarch64-linux-android` target
 - [cargo-ndk](https://github.com/bbqsrc/cargo-ndk)
-- Android SDK, platform 36 or newer, and NDK `28.2.13676358`
-- JDK 17 or newer (`JAVA_HOME`)
-- A device with USB debugging
+- Android SDK, platform 36 or newer, and NDK `28.2.13676358`. `ANDROID_HOME` points at the SDK.
+- JDK 17 or newer. `JAVA_HOME` points at it.
+- A device with USB debugging, visible to `adb`
 
-`scripts/setup-toolchain.ps1` is the Windows bootstrap used for this machine. It installs the NDK under `ANDROID_HOME`, or `F:\AndroidSDK` when that variable is unset.
+`scripts/setup-toolchain.ps1` is an optional Windows bootstrap. It adds the Rust target, NDK `28.2.13676358`, and `cargo-ndk`. It expects an Android SDK and a JDK to be installed already.
 
-On a Windows host whose linker cannot see `kernel32` and the UCRT, `android/app/build.gradle.kts` adds two local library directories to `LIB` when those directories exist. A machine with a normal Windows SDK on `LIB` does not need them.
+On a Windows host whose linker cannot see `kernel32` and the UCRT, `android/app/build.gradle.kts` adds two library directories to `LIB` when those directories exist. A machine with a normal Windows SDK on `LIB` does not need them.
 
 ## Build and run
 
+Set `ANDROID_HOME` and `JAVA_HOME`, then:
+
 ```powershell
-$env:ANDROID_HOME = "F:\AndroidSDK"          # skip if already set
-$env:JAVA_HOME = "F:\Android Studio\jbr"     # skip if already set
 ./scripts/adb-test.ps1 -Install
 ```
 
-`-Install` builds the release native library, installs the debug APK, runs every case, prints `dumpsys meminfo`, and writes `scripts/report.json`. The exit code is 1 when a case fails. Without `-Install`, the script runs the APK already on the device.
+`-Install` builds the release native library, installs the debug APK, runs every case, and prints `dumpsys meminfo`. The exit code is 1 when a case fails. Without `-Install`, the script runs the APK already on the device.
 
-The script writes `scripts/report.json` on the machine that ran it. That file, and any written report, stay local.
+The script writes `scripts/report.json` on the machine that ran it. That file stays local. Pass `-Suite` to run one suite or one `suite.case`. Omit it to run the full suite.
 
 ## Commands
 

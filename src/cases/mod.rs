@@ -72,7 +72,7 @@ pub fn catalog() -> &'static [Case] {
     &CASES
 }
 
-static CASES: [Case; 61] = [
+static CASES: [Case; 66] = [
     Case { suite: "platform", name: "safe_area", kind: Kind::Live },
     Case { suite: "platform", name: "touch", kind: Kind::Live },
     Case { suite: "platform", name: "ui_mode", kind: Kind::Live },
@@ -131,7 +131,12 @@ static CASES: [Case; 61] = [
     Case { suite: "probes", name: "idle", kind: Kind::Live },
     Case { suite: "audit", name: "cold_frame", kind: Kind::Live },
     Case { suite: "audit", name: "cold_frame_rate", kind: Kind::Live },
+    Case { suite: "audit", name: "small_frame", kind: Kind::Live },
+    Case { suite: "audit", name: "small_frame_rate", kind: Kind::Live },
     Case { suite: "audit", name: "frame_overrun", kind: Kind::Live },
     Case { suite: "audit", name: "anim_occluded", kind: Kind::Live },
     Case { suite: "audit", name: "anim_suspend", kind: Kind::Live },
+    Case { suite: "audit", name: "bar_appearance", kind: Kind::Live },
+    Case { suite: "audit", name: "ime_keys", kind: Kind::Live },
+    Case { suite: "audit", name: "fling_catch", kind: Kind::Live },
 ];

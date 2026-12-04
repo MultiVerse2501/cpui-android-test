@@ -50,7 +50,28 @@ enum Live {
         last: Option<Instant>,
         rate: f32,
         set_rate: bool,
+        small: bool,
         rate_rc: String,
+    },
+    BarAppearance {
+        phase: u8,
+        started: Instant,
+        light_bits: i32,
+        dark_bits: i32,
+    },
+    ImeKeys {
+        phase: u8,
+        started: Instant,
+        del_ok: bool,
+        enter_ok: bool,
+        text_after_del: String,
+    },
+    FlingCatch {
+        phase: u8,
+        started: Instant,
+        row_mark: usize,
+        immediate_menu: bool,
+        settled_menu: bool,
     },
     Overrun {
         warm: u8,
@@ -495,8 +516,12 @@ impl Shell {
                 self.scroll_end = false;
                 Live::Idle { phase: 0, started: now }
             }
-            "audit.cold_frame" | "audit.cold_frame_rate" => {
-                let set_rate = name == "audit.cold_frame_rate";
+            "audit.cold_frame"
+            | "audit.cold_frame_rate"
+            | "audit.small_frame"
+            | "audit.small_frame_rate" => {
+                let set_rate = name.ends_with("_rate");
+                let small = name.starts_with("audit.small_");
                 self.page = Page::Home;
                 self.stress_open = false;
                 self.scroll_end = false;
@@ -509,7 +534,41 @@ impl Shell {
                     last: None,
                     rate: bridge::refresh_rate(),
                     set_rate,
+                    small,
                     rate_rc: String::new(),
+                }
+            }
+            "audit.bar_appearance" => {
+                self.page = Page::Home;
+                Live::BarAppearance { phase: 0, started: now, light_bits: -1, dark_bits: -1 }
+            }
+            "audit.ime_keys" => {
+                self.manual.name.clear();
+                self.ime_submitted = false;
+                self.ime_focus = true;
+                self.page = Page::Text;
+                let _ = bridge::ime("reset");
+                Live::ImeKeys {
+                    phase: 0,
+                    started: now,
+                    del_ok: false,
+                    enter_ok: false,
+                    text_after_del: String::new(),
+                }
+            }
+            "audit.fling_catch" => {
+                self.taps = 0;
+                self.volume = 0.0;
+                self.word = "word".into();
+                self.menu_seen = false;
+                self.page = Page::Gestures;
+                self.anchor = Rect::default();
+                Live::FlingCatch {
+                    phase: 0,
+                    started: now,
+                    row_mark: 0,
+                    immediate_menu: false,
+                    settled_menu: false,
                 }
             }
             "audit.frame_overrun" => Live::Overrun {
@@ -578,8 +637,17 @@ impl Shell {
                 self.poll_ui_mode(ui, phase, started, creates, mark, night, height, scaled, hold, error)
             }
             Live::Frame { warm, samples, last, rate } => self.poll_frame(ui, warm, samples, last, rate),
-            Live::ColdFrame { phase, started, warm, samples, last, rate, set_rate, rate_rc } => {
-                self.poll_cold_frame(phase, started, warm, samples, last, rate, set_rate, rate_rc)
+            Live::ColdFrame { phase, started, warm, samples, last, rate, set_rate, small, rate_rc } => {
+                self.poll_cold_frame(phase, started, warm, samples, last, rate, set_rate, small, rate_rc)
+            }
+            Live::BarAppearance { phase, started, light_bits, dark_bits } => {
+                self.poll_bar_appearance(ui, phase, started, light_bits, dark_bits)
+            }
+            Live::ImeKeys { phase, started, del_ok, enter_ok, text_after_del } => {
+                self.poll_ime_keys(phase, started, del_ok, enter_ok, text_after_del)
+            }
+            Live::FlingCatch { phase, started, row_mark, immediate_menu, settled_menu } => {
+                self.poll_fling_catch(ui, phase, started, row_mark, immediate_menu, settled_menu)
             }
             Live::Overrun { warm, idx, after_heavy, after_light, last, rate } => {
                 self.poll_overrun(warm, idx, after_heavy, after_light, last, rate)
@@ -1067,6 +1135,7 @@ impl Shell {
         last: Option<Instant>,
         rate: f32,
         set_rate: bool,
+        small: bool,
         rate_rc: String,
     ) -> Option<Live> {
         if phase == 0 {
@@ -1079,6 +1148,7 @@ impl Shell {
                     last,
                     rate,
                     set_rate,
+                    small,
                     rate_rc,
                 });
             }
@@ -1098,6 +1168,7 @@ impl Shell {
                 last: None,
                 rate,
                 set_rate,
+                small,
                 rate_rc,
             });
         }
@@ -1124,6 +1195,7 @@ impl Shell {
                 last: marked,
                 rate,
                 set_rate,
+                small,
                 rate_rc,
             });
         }
@@ -1140,14 +1212,350 @@ impl Shell {
         let sixty = samples.iter().filter(|&&g| (14.0..=19.0).contains(&g)).count();
         let slow = samples.iter().filter(|&&g| g > 22.0).count();
         let period = refresh_period_ms(rate);
+        let size_tag = if small { "64x64" } else { "full" };
         let extra = if set_rate { format!(" set_rate={rate_rc}") } else { String::new() };
         let detail = format!(
-            "panel={rate:.0} period_ms={period:.3}{extra} min={min:.2} p50={p50:.2} p95={p95:.2} max={max:.2} fast={fast}/360 sixty={sixty}/360 slow={slow}/360"
+            "size={size_tag} panel={rate:.0} period_ms={period:.3}{extra} min={min:.2} p50={p50:.2} p95={p95:.2} max={max:.2} fast={fast}/360 sixty={sixty}/360 slow={slow}/360"
         );
         if p50 > period + refresh_slack(period) || matches!(frame_pace(period, min, p95), Pace::Slow) {
             self.fail_live(detail)
         } else {
             self.pass_live(detail)
+        }
+    }
+
+    fn poll_bar_appearance(
+        &mut self,
+        ui: &mut Ui<'_>,
+        phase: u8,
+        started: Instant,
+        light_bits: i32,
+        dark_bits: i32,
+    ) -> Option<Live> {
+        match phase {
+            0 => {
+                ui.set_appearance(Appearance::Light);
+                Some(Live::BarAppearance {
+                    phase: 1,
+                    started: Instant::now(),
+                    light_bits,
+                    dark_bits,
+                })
+            }
+            1 => {
+                if started.elapsed() < Duration::from_millis(500) {
+                    return Some(Live::BarAppearance { phase: 1, started, light_bits, dark_bits });
+                }
+                let Some(bits) = bridge::bar_appearance() else {
+                    ui.set_appearance(Appearance::System);
+                    return self.fail_live("bar_appearance unreadable in light mode");
+                };
+                ui.set_appearance(Appearance::Dark);
+                Some(Live::BarAppearance {
+                    phase: 2,
+                    started: Instant::now(),
+                    light_bits: bits,
+                    dark_bits,
+                })
+            }
+            _ => {
+                if started.elapsed() < Duration::from_millis(500) {
+                    return Some(Live::BarAppearance { phase: 2, started, light_bits, dark_bits });
+                }
+                let Some(dark) = bridge::bar_appearance() else {
+                    ui.set_appearance(Appearance::System);
+                    return self.fail_live("bar_appearance unreadable in dark mode");
+                };
+                ui.set_appearance(Appearance::System);
+                let detail = format!("light={light_bits:#x} dark={dark:#x}");
+                if (light_bits & 0x18) == 0x18 && (dark & 0x18) == 0 {
+                    self.pass_live(detail)
+                } else {
+                    self.fail_live(detail)
+                }
+            }
+        }
+    }
+
+    fn poll_ime_keys(
+        &mut self,
+        phase: u8,
+        started: Instant,
+        mut del_ok: bool,
+        enter_ok: bool,
+        mut text_after_del: String,
+    ) -> Option<Live> {
+        let retry = |status: &str| status == "no-connection" || status == "no-view" || status == "timeout";
+        match phase {
+            0 => {
+                let status = bridge::ime("open");
+                if status == "ok" {
+                    let c = bridge::ime("commit:ab");
+                    if c != "ok" {
+                        let _ = bridge::ime("reset");
+                        self.ime_focus = false;
+                        self.page = Page::Home;
+                        return self.fail_live(format!("commit:ab failed: {c}"));
+                    }
+                    Some(Live::ImeKeys {
+                        phase: 1,
+                        started: Instant::now(),
+                        del_ok,
+                        enter_ok,
+                        text_after_del,
+                    })
+                } else if retry(&status) && started.elapsed() < Duration::from_secs(4) {
+                    Some(Live::ImeKeys { phase: 0, started, del_ok, enter_ok, text_after_del })
+                } else {
+                    let _ = bridge::ime("reset");
+                    self.ime_focus = false;
+                    self.page = Page::Home;
+                    self.fail_live(format!("ime open: {status}"))
+                }
+            }
+            1 => {
+                if self.manual.name == "ab" {
+                    let d = bridge::ime("key_del");
+                    if d != "ok" {
+                        let _ = bridge::ime("reset");
+                        self.ime_focus = false;
+                        self.page = Page::Home;
+                        return self.fail_live(format!("key_del failed: {d}"));
+                    }
+                    Some(Live::ImeKeys {
+                        phase: 2,
+                        started: Instant::now(),
+                        del_ok,
+                        enter_ok,
+                        text_after_del,
+                    })
+                } else if started.elapsed() > Duration::from_secs(2) {
+                    let _ = bridge::ime("reset");
+                    self.ime_focus = false;
+                    self.page = Page::Home;
+                    self.fail_live(format!("commit:ab did not reach field: {:?}", self.manual.name))
+                } else {
+                    Some(Live::ImeKeys { phase: 1, started, del_ok, enter_ok, text_after_del })
+                }
+            }
+            2 => {
+                if self.manual.name == "a" || started.elapsed() >= Duration::from_millis(1500) {
+                    del_ok = self.manual.name == "a";
+                    text_after_del = self.manual.name.clone();
+                    let e = bridge::ime("key_enter");
+                    if e != "ok" {
+                        let _ = bridge::ime("reset");
+                        self.ime_focus = false;
+                        self.page = Page::Home;
+                        return self.fail_live(format!("key_enter failed: {e}"));
+                    }
+                    Some(Live::ImeKeys {
+                        phase: 3,
+                        started: Instant::now(),
+                        del_ok,
+                        enter_ok,
+                        text_after_del,
+                    })
+                } else {
+                    Some(Live::ImeKeys { phase: 2, started, del_ok, enter_ok, text_after_del })
+                }
+            }
+            _ => {
+                if self.ime_submitted || started.elapsed() >= Duration::from_millis(1500) {
+                    let enter_ok = self.ime_submitted;
+                    let _ = bridge::ime("reset");
+                    self.ime_focus = false;
+                    self.page = Page::Home;
+                    let detail = format!(
+                        "del_ok={del_ok} text_after_del={text_after_del:?} enter_ok={enter_ok}"
+                    );
+                    if del_ok && enter_ok {
+                        self.pass_live(detail)
+                    } else {
+                        self.fail_live(detail)
+                    }
+                } else {
+                    Some(Live::ImeKeys { phase: 3, started, del_ok, enter_ok, text_after_del })
+                }
+            }
+        }
+    }
+
+    fn poll_fling_catch(
+        &mut self,
+        ui: &mut Ui<'_>,
+        phase: u8,
+        started: Instant,
+        row_mark: usize,
+        immediate_menu: bool,
+        settled_menu: bool,
+    ) -> Option<Live> {
+        let overdue = started.elapsed() > Duration::from_secs(10);
+        let scale = ui.scale_factor();
+        match phase {
+            0 if self.hits.list.h > 20.0 && self.hits.hold.w > 20.0 => {
+                let list = self.hits.list;
+                let x = list.x + list.w / 2.0;
+                let y1 = list.bottom() - 12.0;
+                let y2 = (y1 - 150.0).max(list.y + 8.0);
+                let (x1, py1) = self.phys(x, y1, scale);
+                let (x2, py2) = self.phys(x, y2, scale);
+                self.results.clear();
+                self.wait_for(&format!("audit-fling-swipe {x1} {py1} {x2} {py2}"));
+                Some(Live::FlingCatch {
+                    phase: 1,
+                    started: Instant::now(),
+                    row_mark: self.hits.row,
+                    immediate_menu,
+                    settled_menu,
+                })
+            }
+            0 if overdue => self.fail_live("gestures page did not lay out"),
+            0 => Some(Live::FlingCatch {
+                phase: 0,
+                started,
+                row_mark,
+                immediate_menu,
+                settled_menu,
+            }),
+            1 => match self.peek_result() {
+                Some("fling-ready") => {
+                    self.take_result();
+                    self.menu_seen = false;
+                    let (hx, hy) = self.center(self.hits.hold, scale);
+                    self.wait_for(&format!("audit-hold-imm {hx} {hy}"));
+                    Some(Live::FlingCatch {
+                        phase: 2,
+                        started: Instant::now(),
+                        row_mark,
+                        immediate_menu,
+                        settled_menu,
+                    })
+                }
+                Some(other) => {
+                    let other = other.to_string();
+                    self.take_result();
+                    self.fail_live(format!("unexpected fling-ready result {other}"))
+                }
+                None if overdue => self.fail_live("audit-fling-swipe timed out"),
+                None => Some(Live::FlingCatch {
+                    phase: 1,
+                    started,
+                    row_mark,
+                    immediate_menu,
+                    settled_menu,
+                }),
+            },
+            2 => match self.peek_result() {
+                Some("hold-imm-done") => {
+                    self.take_result();
+                    Some(Live::FlingCatch {
+                        phase: 3,
+                        started: Instant::now(),
+                        row_mark,
+                        immediate_menu,
+                        settled_menu,
+                    })
+                }
+                Some(other) => {
+                    let other = other.to_string();
+                    self.take_result();
+                    self.fail_live(format!("unexpected hold-imm result {other}"))
+                }
+                None if overdue => self.fail_live("audit-hold-imm timed out"),
+                None => Some(Live::FlingCatch {
+                    phase: 2,
+                    started,
+                    row_mark,
+                    immediate_menu,
+                    settled_menu,
+                }),
+            },
+            3 => {
+                if started.elapsed() < Duration::from_millis(300) {
+                    return Some(Live::FlingCatch {
+                        phase: 3,
+                        started,
+                        row_mark,
+                        immediate_menu,
+                        settled_menu,
+                    });
+                }
+                Some(Live::FlingCatch {
+                    phase: 4,
+                    started: Instant::now(),
+                    row_mark,
+                    immediate_menu: self.menu_seen,
+                    settled_menu,
+                })
+            }
+            4 => {
+                if started.elapsed() < Duration::from_millis(2500) {
+                    return Some(Live::FlingCatch {
+                        phase: 4,
+                        started,
+                        row_mark,
+                        immediate_menu,
+                        settled_menu,
+                    });
+                }
+                self.menu_seen = false;
+                let (hx, hy) = self.center(self.hits.hold, scale);
+                self.wait_for(&format!("audit-hold-settled {hx} {hy}"));
+                Some(Live::FlingCatch {
+                    phase: 5,
+                    started: Instant::now(),
+                    row_mark,
+                    immediate_menu,
+                    settled_menu,
+                })
+            }
+            5 => match self.peek_result() {
+                Some("hold-settled-done") => {
+                    self.take_result();
+                    Some(Live::FlingCatch {
+                        phase: 6,
+                        started: Instant::now(),
+                        row_mark,
+                        immediate_menu,
+                        settled_menu,
+                    })
+                }
+                Some(other) => {
+                    let other = other.to_string();
+                    self.take_result();
+                    self.fail_live(format!("unexpected hold-settled result {other}"))
+                }
+                None if overdue => self.fail_live("audit-hold-settled timed out"),
+                None => Some(Live::FlingCatch {
+                    phase: 5,
+                    started,
+                    row_mark,
+                    immediate_menu,
+                    settled_menu,
+                }),
+            },
+            _ => {
+                if started.elapsed() < Duration::from_millis(300) {
+                    return Some(Live::FlingCatch {
+                        phase: 6,
+                        started,
+                        row_mark,
+                        immediate_menu,
+                        settled_menu,
+                    });
+                }
+                let settled = self.menu_seen;
+                let detail = format!(
+                    "row_before={row_mark} row_now={} immediate_menu={immediate_menu} settled_menu={settled}",
+                    self.hits.row
+                );
+                if immediate_menu && settled {
+                    self.pass_live(detail)
+                } else {
+                    self.fail_live(detail)
+                }
+            }
         }
     }
 
@@ -1728,7 +2136,9 @@ impl Shell {
         ) {
             self.frame_tick = self.frame_tick.wrapping_add(1);
             let tick = self.frame_tick;
-            let response = ui.canvas(Sizing::FILL, Sizing::FILL).paint(|p| {
+            let small = matches!(self.live, Some(Live::ColdFrame { phase: 1, small: true, .. }));
+            let (cw, ch) = if small { (Sizing::Fixed(64.0), Sizing::Fixed(64.0)) } else { (Sizing::FILL, Sizing::FILL) };
+            let response = ui.canvas(cw, ch).paint(|p| {
                 let (w, h) = p.size();
                 let color = Color::hex(0x1a2744 + (tick % 32) * 0x101);
                 p.rect(Rect::new(0.0, 0.0, w, h), color);

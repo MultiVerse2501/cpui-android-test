@@ -49,6 +49,31 @@ public final class TestBridge {
         return night ? "1" : "0";
     }
 
+    public static String barAppearance(Activity activity) {
+        if (android.os.Build.VERSION.SDK_INT < 30 || activity == null) {
+            return "unsupported";
+        }
+        final String[] out = new String[] {"timeout"};
+        CountDownLatch latch = new CountDownLatch(1);
+        activity.runOnUiThread(() -> {
+            try {
+                android.view.WindowInsetsController ctrl = activity.getWindow().getInsetsController();
+                out[0] = ctrl == null ? "null" : Integer.toString(ctrl.getSystemBarsAppearance());
+            } catch (Exception error) {
+                out[0] = "error:" + error.getClass().getSimpleName();
+            }
+            latch.countDown();
+        });
+        try {
+            if (!latch.await(2, TimeUnit.SECONDS)) {
+                return "timeout";
+            }
+        } catch (InterruptedException error) {
+            return "interrupted";
+        }
+        return out[0];
+    }
+
     /** System bars, cutout and IME insets in physical pixels: left,top,right,bottom. */
     public static String insets(Activity activity) {
         if (android.os.Build.VERSION.SDK_INT < 30) {
@@ -140,6 +165,20 @@ public final class TestBridge {
         }
         if (op.equals("backspace")) {
             connection.deleteSurroundingText(1, 0);
+            return "ok";
+        }
+        if (op.equals("fwd_del")) {
+            connection.deleteSurroundingText(0, 1);
+            return "ok";
+        }
+        if (op.equals("key_del")) {
+            connection.sendKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DEL));
+            connection.sendKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_DEL));
+            return "ok";
+        }
+        if (op.equals("key_enter")) {
+            connection.sendKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_ENTER));
+            connection.sendKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_ENTER));
             return "ok";
         }
         if (op.equals("enter")) {

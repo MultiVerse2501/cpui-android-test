@@ -216,6 +216,18 @@ pub fn night() -> Option<bool> {
     })
 }
 
+pub fn bar_appearance() -> Option<i32> {
+    let text = with_activity(|env, activity| {
+        bridge_string!(
+            env,
+            "barAppearance",
+            "(Landroid/app/Activity;)Ljava/lang/String;",
+            &[JValue::Object(activity)]
+        )
+    })?;
+    text.parse().ok()
+}
+
 /// Left, top, right, bottom in physical pixels.
 pub fn insets() -> Option<[i32; 4]> {
     let text = with_activity(|env, activity| {

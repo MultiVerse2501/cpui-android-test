@@ -115,6 +115,20 @@ function Invoke-Wait([string]$Payload) {
             Start-Sleep -Milliseconds 800
         }
         Send-Cmd "result" "drawn=$totalDrawn"
+    } elseif ($Payload -match "^audit-fling-swipe (\d+) (\d+) (\d+) (\d+)$") {
+        & $adb shell input swipe $Matches[1] $Matches[2] $Matches[3] $Matches[4] 100 | Out-Null
+        Start-Sleep -Milliseconds 450
+        Send-Cmd "result" "fling-ready"
+    } elseif ($Payload -match "^audit-hold-imm (\d+) (\d+)$") {
+        $x = $Matches[1]
+        $y = [int]$Matches[2] + 12
+        & $adb shell input swipe $Matches[1] $Matches[2] $x $y 700 | Out-Null
+        Send-Cmd "result" "hold-imm-done"
+    } elseif ($Payload -match "^audit-hold-settled (\d+) (\d+)$") {
+        $x = $Matches[1]
+        $y = [int]$Matches[2] + 12
+        & $adb shell input swipe $Matches[1] $Matches[2] $x $y 700 | Out-Null
+        Send-Cmd "result" "hold-settled-done"
     } elseif ($Payload -match "^touch-tap (\d+) (\d+)$") {
         & $adb shell input tap $Matches[1] $Matches[2] | Out-Null
     } elseif ($Payload -match "^touch-slider (\d+) (\d+) (\d+) (\d+)$") {
